@@ -1,0 +1,280 @@
+clear; 
+close all;
+clc;
+% PARAMETERS
+% parameters for the Hodgkin-Huxley model and the soliton model are taken from the following sources:
+% Hodgkin-Huxley Params:
+% Hodgkin, A. L., & Huxley, A. F. (1952). A quantitative description of membrane current and its application to 
+% conduction and excitation in nerve. The Journal of physiology, 117(4), 500.
+% Soliton params:
+% Heimburg, T. (1998). Mechanical aspects of membrane thermodynamics. Estimation of the mechanical properties of 
+% lipid membranes close to the chain melting transition from calorimetry. 
+% Biochimica et Biophysica Acta (BBA)-Biomembranes, 1415(1), 147-162.
+% Important NOTE!!! A lot of the formulas in this code are not ones that we dsicussed
+% in class. this is because in order for me to calculate some of the
+% thermodynamics of the soliton and hodgkin-huxley model, I needed to look
+% at other pieces of literature to help me piece together values with other
+% equations. So, the main equations we talked about in BME 313 will be
+% here, but for the purposes of this paper, it was necessary for me to find
+% other equations to kind of act as a middleman calculation in order for me
+% to get values to calculate equations we talked about in class. 
+% - Prajji Mysore
+% make sure to include units foe each param / calculation if possible
+% constants used for both models
+R = 8.314462; % J/(mol K)
+F = 96485.33; % Faraday constant, C/mol
+NA = 6.02214e23; % Avogadros number, 1/mol
+% Soliton parameters from DPPC lipid
+M_DPPC = 734.04; % g/mol
+Tm = 41.6 + 273.15; % main transition temperature, K
+Tpre = 34.7 + 273.15; % pretransition temperature, K
+dH_main = 34.0e3; % main transition enthalpy, J/mol
+dH_pre = 5.26e3; % pretransition enthalpy, J/mol
+Cp_gel = 1600; % gel heat capacity, J/(mol K)
+T_Cp_gel = 21.5 + 273.15; % temperature of Cp_gel, Kelvin
+Cp_flu = 1650; % fluid heat capacity, J/(mol K)
+T_Cp_flu = 51.5 + 273.15; % temperature of Cp_fl, K
+v_gel = 0.960; % gel specific volume (Pb', 41.5 C), cm^3/g
+v_flu = 0.999; % fluid specific volume (La, 41.5 C), cm^3/g
+T_ref = 41.5 + 273.15; % temperature at which v_gel and v_fl were measured, K
+a_flu = 62.9e-20; % fluid area per lipid, m^2
+alpha_gel = 0.00088; % gel alpha / intrinsic thermal volume expansion coefficient, 1/K
+alpha_flu = 0.001; % fluid alpha / intrinsic thermal volume expansion coefficient, 1/K
+kT_gel = 5.2e-10; % gel volume compressibility, 1/Pa
+kT_flu = 7.8e-10; % fluid volume compressibility, 1/Pa
+N_main = 300; % lipids per unit, main transition 
+N_pre = 100; % lipids per unit, pretransition
+% this is necessary because the lipids will not transition one at a time, but are influenced by the lipids surrounding them. 
+% So, this variable gives how many lipids are in one unit that response and transition together. 
+% when the number is larger, the lipids transition in larger blocks. 
+% this is important for calculating the equilibrium constant later on.
+
+T = linspace(15, 60, 9001)' + 273.15; % K, temperature vector for the DPPC modelling
+T0 = Tm + 1; % operating temperature, K, given from paper
+dTm = 1.14; % shift of Tm at the pressure peak in K. 
+P0 = 101325; % atmospheric pressure in   Pa
+dTk = 1; % temperature change for the heating example, K. 1 was chosen to make the calculations simple. 
+% hodgkin-huxley model parameters, all tied to the hodgkin-huxley hodg_hux object
+% voltages use the -70 mV 
+hodg_hux.C = 1.0; % membrane capacitance per unit area, uF/cm^2
+hodg_hux.gNa = 120; % maximum conductance of sodium, mS/cm^2
+hodg_hux.gK = 36; % max conductance of potassium, mS/cm^2
+hodg_hux.gL = 0.3; %conductance of leak current, mS/cm^2
+hodg_hux.ENa = 45; % voltage of sodium Nernst potential, mV
+hodg_hux.EK = -82; % voltage of potassium Nernst potential, mV
+hodg_hux.EL = -59.387; % voltage of leak nernst potential, mV
+hodg_hux.Vrest = -70; % mV, resting potential
+hodg_hux.T_C = 6.3; % temperature in celscius for which the hodgkin-huxley model was performed. 
+hodg_hux.Q10 = 3; % gating rates tripe for every 10c increase
+hodg_hux.phi = hodg_hux.Q10 ^ ((hodg_hux.T_C - 6.3)/10); % temperature factor on gating rates
+T_HH = hodg_hux.T_C + 273.15; % temp in kelvin, K
+stim = @(t) 20 * (t >= 1 & t < 1.5); % input stimulus current pulse, 20  uA/cm^2, and t is in ms. 
+conc.Na = [50 440]; %[inside outside], mM
+conc.K = [400 20]; % mM
+conc.Cl = [52 560]; % mM
+RT = R * T_HH; % RT = R*T, J/mol; thermal energy per mole which is used inchemical potential equation
+% gating variables (voltage in mV, rates in 1/ms). these are from the
+% hodgkin-huxley paper using -70mV as resting potential
+am = @(V) 0.1*(V+45)./(1-exp(-(V+45)/10)); 
+bm = @(V) 4*exp(-(V+70)/18);
+ah = @(V) 0.07*exp(-(V+70)/20);
+bh = @(V) 1./(1+exp(-(V+40)/10));
+an = @(V) 0.01*(V+60)./(1-exp(-(V+60)/10));
+bn = @(V) 0.125*exp(-(V+70)/80);
+
+% CALCULATIONS
+% molar volumes and lipid density
+V_gel_mol = v_gel * M_DPPC * 1e-6; % gel molar volume, m^3/mol, just doing volume conversions to m^3/mol
+V_flu_mol = v_flu * M_DPPC * 1e-6; % fluid molar volume, m^3/mol
+dV_molar = V_flu_mol - V_gel_mol; % molar volume change, m^3/mol; the volume change upon melting. 
+n_lip = 2 / (a_flu * NA) * 1e-4; % lipids per cm^2 of bilayer; 2 leaflets, mol/cm^2
+% a leaflet is one of the two layers that make up a lipid membrane. 
+
+% DPPC heat capacity and thermodynamic state functions
+% baseline heat capacity, interpolated between the measured gel and fluid values (point-slope form).
+% it is the heat capacity with no phase transition, so it is applied to the whole temperature vector. 
+Cp_base = Cp_gel + (T - T_Cp_gel) * (Cp_flu - Cp_gel) / (T_Cp_flu - T_Cp_gel); % baseline heat capacity
+% delta_G_unit = N*dH*(1 - T/Tt) because delta_S = dH/Tt at the transition temperature Tt (delta_G = delta_H - T delta_S)
+% K = exp(-delta_G/RT) = [fluid]/[gel], so the fluid fraction is f = K/(1+K)
+f_main = 1 ./ (1 + exp(N_main*dH_main*(1 - T/Tm) ./ (R*T))); % two state fluid fraction for the main transition
+f_pre = 1 ./ (1 + exp(N_pre*dH_pre*(1 - T/Tpre) ./ (R*T))); % two state fluid fraction for the pre-transsition. 
+H_ex = dH_main*f_main + dH_pre*f_pre; % transition enthalpy absorbed so far, J/mol
+Cp_ex = gradient(H_ex, T); % Cp = (dH/dT)_P, excess heat capacity peaks of the transitions, calculated by differentiating H_ex. 
+Cp = Cp_base + Cp_ex; % J/(mol K), total heat capacity.
+% delta_H = the integral of Cp(T)dT, units of enthalphy, J/mol
+H = cumtrapz(T, Cp); 
+% delta_S = integral of Cp(T)/T dT, units of entropy, J/(mol K)
+S = cumtrapz(T, Cp ./ T);
+% delta_G = H - TS, units of free energy, J/mol
+G = H - T .* S;
+S_e = cumtrapz(T, Cp_ex ./ T); % transition-only entropy
+G_ex = H_ex - T .* S_e; % transition-only free energy
+% from dG = -SdT + VdP, G changes with pressure by delta_V*delta_P. 
+% delta_G = 0, so dH(1 - T/Tm) + dV*dP = 0, which gives slope dP/dT = dH/(Tm*dV)
+dPdT = dH_main / (Tm * dV_molar); % slope of the gel-fluid line when delta_G = 0. Pa/K
+
+% Hodgkin-Huxley model calculations.
+V0 = hodg_hux.Vrest; % should be -70 mV
+% initial state vector [V m h n]: resting voltage, with each gate at its steady-state value x at inf = alpha/(alpha+beta)
+y0 = [V0, am(V0)/(am(V0)+bm(V0)), ah(V0)/(ah(V0)+bh(V0)), an(V0)/(an(V0)+bn(V0))]; % resting gate values. 
+% righthand side of the HH ODEs; y(1)=V (mV), y(2)=m, y(3)=h, y(4)=n, t in ms
+% first row is the membrane equation: C dV/dt = I_ext - I_Na - I_K - I_L. 
+% others rows are the gating kinetics: dx/dt = phi*[alpha(1-x) - beta*x]
+% for m, h and n. 
+rhs = @(t, y) [ ...
+(stim(t) - hodg_hux.gNa*y(2)^3*y(3)*(y(1)-hodg_hux.ENa) - hodg_hux.gK*y(4)^4*(y(1)-hodg_hux.EK) - hodg_hux.gL*(y(1)-hodg_hux.EL)) / hodg_hux.C;
+hodg_hux.phi*(am(y(1))*(1-y(2)) - bm(y(1))*y(2));
+hodg_hux.phi*(ah(y(1))*(1-y(3)) - bh(y(1))*y(3));
+hodg_hux.phi*(an(y(1))*(1-y(4)) - bn(y(1))*y(4))];
+% integrate over 0-25 ms; need to make the tolerances very small so the
+% spike is resolute. 
+[tHH, Y] = ode45(rhs, [0 25], y0, odeset('RelTol',1e-8,'AbsTol',1e-10,'MaxStep',0.01)); % t in ms
+% split the solution columns into voltage and gating variables
+V = Y(:,1); 
+m = Y(:,2); 
+h = Y(:,3); 
+n = Y(:,4);
+% ionic currents over time (uA/cm^2); Na current is negative (inward) when V is less than < ENa
+INa = hodg_hux.gNa*m.^3.*h.*(V-hodg_hux.ENa); % sodium: gNa*m^3*h*(V-ENa)
+IK = hodg_hux.gK*n.^4.*(V-hodg_hux.EK); % potassium: gK*n^4*(V-EK)
+% from bme 313, delta_mu = RT ln([I]_in/[I]_out) + zFV, J/mol, free energy change for moving one mole of ion into the cell
+dmu = @(V_mV, c, z) RT*log(c(1)/c(2)) + z*F*V_mV*1e-3; % dmu is like delta mu. 
+dmuNa = dmu(V, conc.Na, +1); % +1 is liek the charge.
+dmuK = dmu(V, conc.K, +1);% +1 is  the charge.
+% moles moved = charge/F (uA*ms = 1e-9 C). Na moves in (-INa), K moves out (IK), so K carries -delta_mu
+G_Na = cumtrapz(tHH, -INa .* dmuNa) * 1e-9 / F; % cumulative free energy change from Na entry, J/cm^2, need to integrate. charge/F
+G_K = cumtrapz(tHH, -IK .* dmuK) * 1e-9 / F; % cumulative free energy change from K exit, J/cm^2
+G_ion = G_Na + G_K; % total free energy change of the ion gradients, J/cm^2
+% at constant T and P, delta_S_total = delta_S_sys + delta_S_surr = -delta_G/T
+dS_HH = -G_ion(end) / T_HH; % entropy produced, J/(K cm^2)
+Qion_Na = trapz(tHH, -INa) * 1e-9; % C/cm^2 (uA*ms = nC); ;charge that is transfered. 
+Qion_K = trapz(tHH, IK) * 1e-9;
+% delta_mu at rest for each ion (Cl has z = -1)
+dmuNa_rest = dmu(hodg_hux.Vrest, conc.Na, +1); 
+dmuK_rest = dmu(hodg_hux.Vrest, conc.K, +1);
+dmuCl_rest = dmu(hodg_hux.Vrest, conc.Cl, -1); % including cl- because i want to calculate the free energy per ion 
+% of an ion with a negative charge.
+
+% Soliton model calculations: pressure pulse treated as equilibrium states at T0 (reversible path)
+dPmax = dTm * dPdT; % pressure at the peak of the pulse above P0, in Pa
+P = P0 + linspace(0, dPmax, 600)'; % pressure vector of the soliton, Pa
+% delta_G of a cooperative unit changes with pressure by N*dV*(P-P0), from (dG/dP)_T = V
+% coorperative unit is like a group of lipids of a neuron. I guesstimated a
+% number for this project.
+dG_unit = N_main * (dH_main*(1 - T0/Tm) + dV_molar*(P - P0));
+f = 1 ./ (1 + exp(dG_unit / (R*T0))); % equilibrium fluid fraction, f = K/(1+K)
+% dV/V = alpha dT - kappa dP integration -> V = V_ref*exp(alpha*dT - kappa*dP)
+Vg = V_gel_mol * exp(alpha_gel*(T0-T_ref) - kT_gel*(P-P0)); % gel molar volume, m^3/mol
+Vf = V_flu_mol * exp(alpha_flu*(T0-T_ref) - kT_flu*(P-P0)); % fluid molar volume, m^3/mol
+Vol = n_lip * ((1-f).*Vg + f.*Vf); % lipid volume, m^3 per cm^2 of bilayer
+V_i = Vol(1); % initial
+V_pk = Vol(end); %end
+P_pk = P(end); %end
+Vrel = (Vol - V_i) / V_i * 100; % % volume change
+% reversible compression: w = -integral(P dV) (positive when  volume shrinks)
+w_rev = -trapz(Vol, P); % J/cm^2
+% entropy: phase change dS = dH/T, and pressure change dS = -V*alpha*dP at constant T
+dS_phase = n_lip * dH_main * (f(end) - f(1)) / Tm; % J/(K cm^2) entropy of phase change.
+Valpha = n_lip * ((1-f).*Vg*alpha_gel + f.*Vf*alpha_flu); % V*alpha, m^3/K per cm^2, entropy change from pressure at constant T.
+dS_P = -trapz(P, Valpha); % J/(K cm^2), entropy change from pressure at constant T. 
+dS_rev = dS_phase + dS_P; % tot reversible entropy change
+q_rev = T0 * dS_rev; % reversible heat, dq_rev = T dS, J/cm^2
+dU_rev = q_rev + w_rev; % first law, dU = q + w
+% irreversible path: pressure stepped to P_pk and back, w = -P_ext*(Vf-Vi)
+w_irr_up = -P_pk * (V_pk - V_i); % J/cm^2
+q_irr_up = dU_rev - w_irr_up; % same dU (state function), different q
+w_irr_cycle = (P_pk - P0) * (V_i - V_pk); % net work on the system over the full cycle, J/cm^2
+q_irr_cycle = -w_irr_cycle; % dU = 0 over a cycle, so q = -w
+dS_total_irr = -q_irr_cycle / T0; % dS_surr = -q_sys/T, and dS_sys = 0 over a cycle
+% reversible cycle
+% pressure from thermal expansion and compressibility
+dP_exact = @(alpha, kappa, dT, Vr) (alpha.*dT - log(Vr)) ./ kappa; % dP = alpha*dT/kappa - ln(Vf/Vi)/kappa
+Vr = V_flu_mol / V_gel_mol; % volume ratio across the transition
+
+% OUTPUTS below
+% checks that the peaks are integrated to the correct tabulated enthalpy in
+% paper. 
+fprintf('Integral of C_ex dT = delta_H:  %.2f kJ/mol\n', (dH_main + dH_pre)/1e3, trapz(T, Cp_ex)/1e3);
+% melting temperature shift per MPa. 
+% fprintf('Slope of gel-fluid line dP/dT: %.3g MPa/K (dTm/dP = %.3g K/MPa)\n', dPdT/1e6, 1e6/dPdT);
+% fprintf('Pressure at pulse peak: %.3g MPa above atmospheric pressure, fluid fraction %.3f -> %.3f\n', dPmax/1e6, f(1), f(end));
+% making table comparing hodgkin-huxley and soliton model thermodynamic
+% values.
+fprintf('\n%-44s %14s %14s\n', 'Quantity (per cm^2)', 'HH', 'Soliton');
+% free energy change of pulse. soliton is reversible, adiabatic. 
+fprintf('%-44s %14.3g %14.3g\n', 'Free energy change of the pulse, dG [J]', G_ion(end), NaN);
+% hodgkin-huxley model is electrical, so there is electrical work but no
+% pressure-volume work which is what this is specifically looking at. 
+% soliton model is adiabatic, reversible. 
+fprintf('%-44s %14.3g %14.3g\n', 'Work, reversible cycle [J]', NaN, 0);
+% again, hodkgin-huxley has zero pressurve-volume work. 
+% soliton model - net work over the up and back cycle. 
+fprintf('%-44s %14.3g %14.3g\n', 'Work, irreversible cycle [J]', NaN, w_irr_cycle);
+% hodgkin-huxley: no heat released as a result of preesure-volume work.
+% soliton: irreversible heat, which is the same as delta_U becuase U is a
+% state fucntion. 
+fprintf('%-44s %14.3g %14.3g\n', 'Heat released, irreversible cycle [J]', NaN, -q_irr_cycle);
+% dS_HH is the entropy produced at constant T and P. dS_total_irr is the
+% entropy produced when deltaS_sys is 0 over one cycle. 
+fprintf('%-44s %14.3g %14.3g\n', 'Entropy produced, total [J/K]', dS_HH, dS_total_irr);
+fprintf('Soliton, reversible compression: w = %.3g J, q = %.3g J, dU = %.3g J, dS = %.3g J/K\n', w_rev, q_rev, dU_rev, dS_rev);
+fprintf('Soliton, irreversible compression: w = %.3g J, q = %.3g J\n', w_irr_up, q_irr_up);
+fprintf('HH: Na charge %.3g C/cm^2, K charge %.3g C/cm^2\n', Qion_Na, Qion_K);
+fprintf('HH: dG from Na entry %.3g J/cm^2, from K exit %.3g J/cm^2\n', G_Na(end), G_K(end));
+fprintf('Delta mu at rest [kJ/mol, into cell]: Na %.2f, K %.2f, Cl %.2f\n', dmuNa_rest/1e3, dmuK_rest/1e3, dmuCl_rest/1e3);
+fprintf('\nIsochoric (constant volume) slope (dP/dT)_V = alpha/kappa: gel %.3g MPa/K, fluid %.3g MPa/K\n', alpha_gel/kT_gel/1e6, alpha_flu/kT_flu/1e6);
+% dP_exact is the perssure from thermal expansion and commpressibility. 
+fprintf('Heating %g K at constant volume: dP gel %.3g MPa, fluid %.3g MPa\n', dTk, dP_exact(alpha_gel,kT_gel,dTk,1)/1e6, dP_exact(alpha_flu,kT_flu,dTk,1)/1e6);
+fprintf('Elastic-only pressure for the full transition volume change: gel %.3g MPa, fluid %.3g MPa\n', dP_exact(0,kT_gel,0,1/Vr)/1e6, dP_exact(0,kT_flu,0,1/Vr)/1e6);
+
+% PLOTTING
+Tc = T - 273.15;
+figure('Name', 'Soliton');
+subplot(2,2,1); plot(Tc, Cp, 'LineWidth',1.5); 
+title('Heat capacity of DPPC lipid membrane')
+xlabel('T (°C)'); ylabel('C_p (J/mol K)'); grid on;
+subplot(2,2,2); plot(Tc, H/1e3, 'LineWidth',1.5); 
+title('Enthalpy of DPPC')
+xlabel('T (°C)'); ylabel('H (kJ/mol)'); grid on;
+subplot(2,2,3); plot(Tc, S, 'LineWidth',1.5); 
+title('Entropy of DPPC')
+xlabel('T (°C)'); ylabel('S (J/mol K)'); grid on;
+subplot(2,2,4); plot(Tc, G_ex/1e3, 'LineWidth',1.5); 
+title('Free energy of the gel-fluid transition')
+xlabel('T (°C)'); ylabel('DeltaG transition (kJ/mol)'); grid on;
+figure('Name', 'Hodgkin-Huxley');
+subplot(3,1,1); plot(tHH, V, 'LineWidth',1.5); 
+title('Hodgkin-Huxley action potential')
+ylabel('V (mV)'); grid on;
+subplot(3,1,2); plot(tHH, dmuNa/1e3, tHH, dmuK/1e3, 'LineWidth',1.5);
+title('Free energy to move each ion into cell')
+ylabel('Delta\mu (kJ/mol)'); legend('Na^+','K^+','Location','best'); grid on;
+subplot(3,1,3); plot(tHH, G_ion*1e9, 'LineWidth',1.5); 
+title('Cumulative free energy change of the ion gradients')
+xlabel('t (ms)'); ylabel('cumulative DeltaG (nJ/cm^2)'); grid on;
+figure('Name','Soliton P-V');
+subplot(1,2,1);
+plot(Vrel, (P-P0)/1e6, 'm', 'LineWidth',1.5); hold on;
+plot([0 0 Vrel(end) Vrel(end) 0], [0 dPmax dPmax 0 0]/1e6, 'g--', 'LineWidth',1.5);
+title('Soliton P-V diagram: reversible vs irreversible')
+xlabel('DeltaV/V_0 (%)'); ylabel('DeltaP (MPa)'); 
+legend('reversible','irreversible (step in P_{ext})','Location','best'); grid on;
+subplot(1,2,2); plot((P-P0)/1e6, f, 'LineWidth',1.5); 
+title('Fluid fraction during the pressure pulse')
+xlabel('DeltaP (MPa)'); ylabel('fluid fraction f'); grid on;
+figure('Name','DPPC P-T phase diagram');
+Pph = linspace(0, 40e6, 100); % pressure above atmospheric, Pa
+plot((Tm + Pph/dPdT) - 273.15, Pph/1e6, 'g', 'LineWidth', 1.5); hold on;
+plot(T0-273.15, 0, 'bo', 'MarkerFaceColor','b'); 
+plot(T0-273.15, dPmax/1e6, 'ro', 'MarkerFaceColor','r');
+text(43, 30, 'gel'); text(50, 5, 'fluid');
+title('DPPC pressure-temperature phase diagram')
+xlabel('T (°C)'); ylabel('P - P_0 (MPa)'); 
+legend('gel-fluid together','rest state','pulse peak','Location','best'); grid on;
+figure('Name','dP from alpha and kappa');
+dTline = linspace(-5, 5, 101);
+plot(dTline, dP_exact(alpha_gel,kT_gel,dTline,1)/1e6, 'c', ...
+    dTline, dP_exact(alpha_flu,kT_flu,dTline,1)/1e6, 'm', dTline, dPdT*dTline/1e6, 'g--', 'LineWidth',1.5);
+title('Pressure change from heating at constant volume')
+xlabel('DeltaT (K)'); ylabel('DeltaP (MPa)'); 
+legend('isochoric gel','isochoric fluid','gel-fluid line','Location','best'); grid on;
